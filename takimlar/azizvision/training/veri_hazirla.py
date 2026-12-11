@@ -214,9 +214,9 @@ def bvh_pencereleri_cikar(
     T: int = 20,
     N: int = 40,
     K: int = 24,
-    adim: int = 10,
+    adim: int = 20,
     hedef_fps: float = 20.0,
-    azimutlar: Sequence[float] = (0.0, 45.0, 90.0, 135.0, 180.0, 225.0, 270.0, 315.0),
+    azimutlar: Sequence[float] = (0.0, 90.0, 180.0, 270.0),
 ) -> Tuple[List[np.ndarray], List[np.ndarray]]:
     """Tek bir BVH dosyasindan coklu sanal sokak kamerasi DCT pencereleri uretir."""
     eklem_adlari, poz_3d, kaynak_fps = bvh_oku(bvh_yolu)
@@ -243,14 +243,54 @@ def bvh_pencereleri_cikar(
     return x_list, y_list
 
 
+class _ParcaliYazici:
+    """RAM kullanimini <150 MB altinda tutmak icin pencereleri parcali .npz yazar."""
+
+    def __init__(self, cikti_dir: Path, onek: str, parca_boyutu: int = 10000):
+        self.cikti_dir = cikti_dir
+        self.onek = onek
+        self.parca_boyutu = parca_boyutu
+        self._x: List[np.ndarray] = []
+        self._y: List[np.ndarray] = []
+        self.parca_no = 0
+        self.toplam = 0
+
+    def ekle(self, xs: List[np.ndarray], ys: List[np.ndarray]) -> None:
+        self._x.extend(xs)
+        self._y.extend(ys)
+        while len(self._x) >= self.parca_boyutu:
+            self._bosalt(self.parca_boyutu)
+
+    def _bosalt(self, adet: int) -> None:
+        if adet <= 0:
+            return
+        self.cikti_dir.mkdir(parents=True, exist_ok=True)
+        yol = self.cikti_dir / f"{self.onek}_parca_{self.parca_no:03d}.npz"
+        np.savez_compressed(
+            yol,
+            X=np.stack(self._x[:adet], axis=0),
+            Y=np.stack(self._y[:adet], axis=0),
+        )
+        del self._x[:adet]
+        del self._y[:adet]
+        self.parca_no += 1
+        self.toplam += adet
+
+    def bitir(self) -> int:
+        if self._x:
+            self._bosalt(len(self._x))
+        return self.toplam
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="CMU MoCap (.bvh) verilerini AzizVision DCT-MLP egitim/dogrulama setine cevirir."
+        description="CMU MoCap (.bvh) verilerini dusuk RAM ile parcali DCT-MLP egitim/dogrulama setine cevirir."
     )
     parser.add_argument("--cmu-dir", type=Path, required=True, help="cmu-mocap repo dizini")
-    parser.add_argument("--cikti-dir", type=Path, required=True, help="train.npz / val.npz cikti dizini")
+    parser.add_argument("--cikti-dir", type=Path, required=True, help="Parcali .npz cikti dizini")
     parser.add_argument("--max-dosya", type=int, default=0, help="Test icin dosya limiti (0 = tumu)")
-    parser.add_argument("--adim", type=int, default=10, help="Kayar pencere adimi (kare)")
+    parser.add_argument("--adim", type=int, default=20, help="Kayar pencere adimi (varsayilan 20 kare = 1 sn)")
+    parser.add_argument("--parca-boyutu", type=int, default=10000, help="Her .npz parcasindaki max pencere (RAM siniri)")
     parser.add_argument("--val-orani", type=float, default=0.15, help="Subject bazli dogrulama orani")
     parser.add_argument("--tohum", type=int, default=42, help="Rastgele bolme tohumu")
     args = parser.parse_args()
@@ -273,37 +313,35 @@ def main() -> None:
     n_val = max(1, int(round(len(subjectler) * args.val_orani))) if len(subjectler) > 1 else 0
     val_subjectler = set(subjectler[:n_val])
 
-    train_x, train_y, val_x, val_y = [], [], [], []
+    train_yaz = _ParcaliYazici(args.cikti_dir, "train", parca_boyutu=args.parca_boyutu)
+    val_yaz = _ParcaliYazici(args.cikti_dir, "val", parca_boyutu=args.parca_boyutu)
+    toplam_dosya = len(bvh_dosyalar)
+    islenen = 0
     hata_sayisi = 0
 
     for subj, dosyalar in subject_map.items():
-        hedef_x, hedef_y = (val_x, val_y) if subj in val_subjectler else (train_x, train_y)
+        yazici = val_yaz if subj in val_subjectler else train_yaz
         for yol in dosyalar:
+            islenen += 1
             try:
                 xs, ys = bvh_pencereleri_cikar(yol, adim=args.adim)
-                hedef_x.extend(xs)
-                hedef_y.extend(ys)
+                yazici.ekle(xs, ys)
             except Exception as exc:
                 hata_sayisi += 1
-                print(f"[UYARI] Atlandi ({yol.name}): {exc}")
+                print(f"[UYARI] Atlandi ({yol.name}): {exc}", flush=True)
+            if islenen % 50 == 0 or islenen == toplam_dosya:
+                print(
+                    f"[{islenen}/{toplam_dosya}] train={train_yaz.toplam + len(train_yaz._x)} "
+                    f"val={val_yaz.toplam + len(val_yaz._x)} atlanan={hata_sayisi}",
+                    flush=True,
+                )
 
-    args.cikti_dir.mkdir(parents=True, exist_ok=True)
-    if train_x:
-        np.savez_compressed(
-            args.cikti_dir / "train.npz",
-            X=np.stack(train_x, axis=0),
-            Y=np.stack(train_y, axis=0),
-        )
-    if val_x:
-        np.savez_compressed(
-            args.cikti_dir / "val.npz",
-            X=np.stack(val_x, axis=0),
-            Y=np.stack(val_y, axis=0),
-        )
-
+    n_train = train_yaz.bitir()
+    n_val_out = val_yaz.bitir()
     print(
-        f"Tamamlandi | train={len(train_x)} pencere, val={len(val_x)} pencere, "
-        f"atlanan={hata_sayisi}, cikti={args.cikti_dir}"
+        f"Tamamlandi | train={n_train} pencere ({train_yaz.parca_no} parca), "
+        f"val={n_val_out} pencere ({val_yaz.parca_no} parca), atlanan={hata_sayisi}, cikti={args.cikti_dir}",
+        flush=True,
     )
 
 

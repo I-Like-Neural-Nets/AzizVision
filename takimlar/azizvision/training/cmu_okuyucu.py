@@ -146,9 +146,9 @@ def bvh_oku(yol: str | Path) -> Tuple[List[str], np.ndarray, float]:
     if not kare_satirlari:
         raise ValueError(f"Kare verisi bos: {yol}")
 
-    veri = np.loadtxt(kare_satirlari, dtype=np.float64)
-    if veri.ndim == 1:
-        veri = veri[None, :]
+    n_kare = len(kare_satirlari)
+    ham = np.fromstring(" ".join(kare_satirlari), sep=" ", dtype=np.float32)
+    veri = ham.reshape(n_kare, -1)
 
     F = veri.shape[0]
     J = len(eklem_adlari)
