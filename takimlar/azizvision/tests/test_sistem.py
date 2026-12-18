@@ -98,6 +98,26 @@ def test_takipci_ve_guvenlik_ttc():
 
     poly = [(0.0, 200.0), (640.0, 200.0), (640.0, 340.0), (0.0, 340.0)]
     assert nokta_poligon_icinde((250.0, 250.0), poly)
+
+
+def test_takipci_gecmisi_20hz_yeniden_ornekler():
+    takipci = CokluTakipci(pencere=20)
+    pozlar = _ornek_poz_dizi(60)
+    guven = np.ones(17, dtype=np.float32)
+    # 30 FPS kaynakta her ikinci kareyi algıla (15 Hz detektör); model girdisi 20 Hz kalmalı.
+    for k in range(0, 60, 2):
+        cx = float(0.5 * (pozlar[k, 11, 0] + pozlar[k, 12, 0]))
+        takipci.guncelle(
+            k / 30.0,
+            k,
+            [((cx - 30.0, 100.0, cx + 30.0, 240.0), pozlar[k], guven)],
+            None,
+        )
+    iz = takipci.yayalar[1]
+    gecmis = iz.gecmis_dizi(fps=20.0)
+    assert gecmis.shape == (20, 17, 2)
+    # _ornek_poz_dizi saniyede 60 piksel ilerler; 20 Hz örnekler arası fark 3 px olmalı.
+    assert np.allclose(np.diff(gecmis[:, 11, 0]), 3.0, atol=1e-4)
     assert not nokta_poligon_icinde((250.0, 100.0), poly)
 
     gm = GuvenlikMotoru(serit_poligonlari=[poly], fps=20.0)

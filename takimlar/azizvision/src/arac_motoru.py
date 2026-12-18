@@ -14,6 +14,7 @@ import cv2
 import numpy as np
 
 from poz_motoru import letterbox_uint8
+from ort_utils import oturum_ac
 
 log = logging.getLogger("azizvision.arac_motoru")
 
@@ -48,9 +49,11 @@ class AracMotoru:
         girdi_boyut: int = 416,
         skor_esigi: float = 0.35,
         cpu_only: bool = False,
+        tidl_core_number: int = 1,
     ) -> None:
         self.girdi_boyut = girdi_boyut
         self.skor_esigi = skor_esigi
+        self.tidl_core_number = max(1, int(tidl_core_number))
         self.sess = None
         self.aktif_saglayici = "none"
         self.girdi_adi = ""
@@ -65,20 +68,17 @@ class AracMotoru:
         mevcut = set(ort.get_available_providers())
         providers: List[str] = []
         provider_options: List[dict] = []
+        tidl_index = None
         if not cpu_only and "TIDLExecutionProvider" in mevcut and tidl_dizin and tidl_dizin.is_dir():
             providers.append("TIDLExecutionProvider")
-            provider_options.append({"tidl_tools_path": "", "artifacts_folder": str(tidl_dizin)})
+            tidl_index = 0
+            secenek = {"tidl_tools_path": "", "artifacts_folder": str(tidl_dizin)}
+            if self.tidl_core_number > 1:
+                secenek["core_number"] = str(self.tidl_core_number)
+            provider_options.append(secenek)
         providers.append("CPUExecutionProvider")
         provider_options.append({})
-        try:
-            self.sess = ort.InferenceSession(
-                str(onnx_yolu), providers=providers, provider_options=provider_options
-            )
-        except Exception as hata:  # TIDL acilamadi (ornegin root degil): CPU'ya dus
-            if providers[0] != "TIDLExecutionProvider":
-                raise
-            log.warning("TIDL oturumu acilamadi (%s); CPU'ya dusuluyor", str(hata)[:120])
-            self.sess = ort.InferenceSession(str(onnx_yolu), providers=["CPUExecutionProvider"])
+        self.sess = oturum_ac(ort, str(onnx_yolu), providers, provider_options, tidl_index, log)
         self.aktif_saglayici = self.sess.get_providers()[0]
         inp = self.sess.get_inputs()[0]
         self.girdi_adi = inp.name

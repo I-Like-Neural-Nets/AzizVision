@@ -34,17 +34,27 @@ python3 takimlar/azizvision/training/tidl_derle.py \
 
 # Canlı uygulamayı çalıştırma (C7x için root gerekir)
 # Varsayılanlar: titreme telafisi otomatik, araç tespiti 2 karede bir, iki aşamalı boru hattı
-cd takimlar/azizvision && sudo python3 src/canli.py --kaynak 0 --model-dir model
+cd takimlar/azizvision && sudo python3 src/canli.py --kaynak 0 --model-dir model --maksimum-hiz
 #   --seri                     en düşük gecikme (boru hattı kapalı)
 #   --titreme-telafi kapali    kamera hareketi telafisini kapat
 #   --arac-aralik 1            araç tespiti her karede
+#   --poz-aralik 2             poz tespitini iki karede bir çalıştır
+#   --hizli                    poz=2, araç=3 karede bir; düşük gecikmeli hızlı profil
+#   --maksimum-hiz              poz=3, araç=5 karede bir; en yüksek verim profili
+
+# Hız profilleri geniş görüntüyü 640 px'e küçültür, tahmin geçmişini modelin 20 Hz zaman tabanına
+# yeniden örnekler ve iki TIDL C7x'ine dağıtır; arada son iz/Kalman kullanılır.
+# 2. C7x açılamazsa otomatik olarak C7x-1'e, TIDL açılamazsa CPU'ya döner. Doğruluğu O1'de ölçün.
+# Kamera FPS'i yanlış okunuyorsa --fps ile kaynak hızını verin; --model-fps eğitim hızıdır (20).
 
 # Uzun süreli uçtan uca stres testi (4 yaya, tam sistem)
-sudo python3 src/stres_testi.py --kare 2000 --yaya 4 --arac-aralik 2 --boru --titreme
+sudo python3 src/stres_testi.py --kare 2000 --yaya 4 --maksimum-hiz --boru
 
 # test-seti/ ile çevrimdışı değerlendirme (repo kök dizininden; degerlendir.sh'ı çalıştırır)
 sudo python3 olcum/calistir.py --takim azizvision
 ```
+
+Canlı hat hız profilleri, algılama aralıkları, C7x çekirdek ataması ve O1 ölçüm adımları için [performans yöntemleri](docs/PERFORMANS_YONTEMLERI.md) notuna bakın.
 
 ## Model
 

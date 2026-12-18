@@ -45,6 +45,7 @@ class YayaIzi:
     pencere_uzunlugu: int = 20
     poz_tampon: Deque[np.ndarray] = field(default_factory=lambda: deque(maxlen=20))
     guven_tampon: Deque[np.ndarray] = field(default_factory=lambda: deque(maxlen=20))
+    zaman_tampon: Deque[float] = field(default_factory=lambda: deque(maxlen=20))
     kok_filtre: SingerKalman2D = field(default_factory=lambda: SingerKalman2D(alpha=2.2, sigma_a=12.0, r=20.0))
     yumusak_gel_poz: Optional[np.ndarray] = None
     yumusak_alfa: float = 0.0
@@ -52,6 +53,7 @@ class YayaIzi:
     def __post_init__(self) -> None:
         self.poz_tampon = deque(maxlen=self.pencere_uzunlugu)
         self.guven_tampon = deque(maxlen=self.pencere_uzunlugu)
+        self.zaman_tampon = deque(maxlen=self.pencere_uzunlugu)
 
     def ekle(self, t: float, kare: int, bbox: Tuple[float, float, float, float], poz: np.ndarray, guven: np.ndarray) -> None:
         self.son_bbox = bbox
@@ -66,6 +68,7 @@ class YayaIzi:
             p[~maske] = 0.65 * p[~maske] + 0.35 * onceki[~maske]
         self.poz_tampon.append(p)
         self.guven_tampon.append(g)
+        self.zaman_tampon.append(float(t))
         kok = 0.5 * (p[11] + p[12])
         self.kok_filtre.guncelle(t, float(kok[0]), float(kok[1]))
 
@@ -81,11 +84,37 @@ class YayaIzi:
     def hazir_mi(self) -> bool:
         return len(self.poz_tampon) == self.pencere_uzunlugu
 
-    def gecmis_dizi(self) -> np.ndarray:
-        return np.stack(list(self.poz_tampon), axis=0)
+    def gecmis_dizi(self, fps: Optional[float] = None) -> np.ndarray:
+        """Poz geçmişini modelin örnekleme frekansına gerekirse doğrusal örnekler."""
+        pozlar = np.stack(list(self.poz_tampon), axis=0)
+        if fps is None or len(pozlar) < 2:
+            return pozlar
+        zamanlar = np.asarray(self.zaman_tampon, dtype=np.float64)
+        hedef = zamanlar[-1] - np.arange(self.pencere_uzunlugu - 1, -1, -1) / max(float(fps), 1e-6)
+        yeniden = np.empty((len(hedef), 17, 2), dtype=np.float32)
+        for eklem in range(17):
+            for eksen in range(2):
+                yeniden[:, eklem, eksen] = np.interp(
+                    hedef, zamanlar, pozlar[:, eklem, eksen],
+                    left=pozlar[0, eklem, eksen], right=pozlar[-1, eklem, eksen],
+                )
+        return yeniden
 
-    def gecmis_dizi_doldur(self) -> np.ndarray:
+    def gecmis_dizi_doldur(self, fps: Optional[float] = None) -> np.ndarray:
         """Tampon T'den kisa ise ilk gozlemle soldan doldurarak (T, 17, 2) dondurur."""
+        if fps is not None and len(self.poz_tampon) > 0:
+            mevcut = list(self.poz_tampon)
+            zamanlar = np.asarray(self.zaman_tampon, dtype=np.float64)
+            hedef = zamanlar[-1] - np.arange(self.pencere_uzunlugu - 1, -1, -1) / max(float(fps), 1e-6)
+            sonuc = np.empty((len(hedef), 17, 2), dtype=np.float32)
+            seri = np.stack(mevcut, axis=0)
+            for eklem in range(17):
+                for eksen in range(2):
+                    sonuc[:, eklem, eksen] = np.interp(
+                        hedef, zamanlar, seri[:, eklem, eksen],
+                        left=seri[0, eklem, eksen], right=seri[-1, eklem, eksen],
+                    )
+            return sonuc
         mevcut = list(self.poz_tampon)
         eksik = self.pencere_uzunlugu - len(mevcut)
         if eksik > 0:

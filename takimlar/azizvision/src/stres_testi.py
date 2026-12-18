@@ -78,17 +78,33 @@ def main() -> None:
     ap.add_argument("--cpu", action="store_true")
     ap.add_argument("--cikti", type=Path, default=Path("stres_sonuc.json"))
     ap.add_argument("--yaya", type=int, default=1, help="Ongoru asamasinda ayni anda izlenen yaya sayisi")
-    ap.add_argument("--arac-aralik", type=int, default=1, help="Arac tespiti her N karede bir")
+    ap.add_argument("--hizli", action="store_true", help="Poz=2, arac=3 karede bir; OpenCV tek iş parçacığı")
+    ap.add_argument("--maksimum-hiz", action="store_true", help="Poz=3, arac=5 karede bir; hızlı çizim/tek iş parçacığı")
+    ap.add_argument("--arac-aralik", type=int, default=None, help="Arac tespiti her N karede bir")
+    ap.add_argument("--poz-aralik", type=int, default=None, help="Poz tespiti her N karede bir")
     ap.add_argument("--boru", action="store_true", help="Iki asamali boru hatti (tespit ayri is parcaciginda)")
     ap.add_argument("--titreme", action="store_true", help="Her karede kamera hareketi kestirimi (KameraHareketi)")
     ap.add_argument("--tekil-ongoru", action="store_true", help="Toplu yerine kisi basina ongor() (karsilastirma)")
     args = ap.parse_args()
+    if args.maksimum_hiz:
+        args.hizli = True
+    varsayilan_poz_aralik = 3 if args.maksimum_hiz else (2 if args.hizli else 1)
+    varsayilan_arac_aralik = 5 if args.maksimum_hiz else (3 if args.hizli else 1)
+    args.poz_aralik = max(1, int(args.poz_aralik if args.poz_aralik is not None else varsayilan_poz_aralik))
+    args.arac_aralik = max(1, int(args.arac_aralik if args.arac_aralik is not None else varsayilan_arac_aralik))
+    if args.hizli:
+        cv2.setNumThreads(1)
 
     m = args.model_dir
-    poz = PozMotoru(m / "yolox_s_pose_640.onnx", m / "yolox_pose_tidl", cpu_only=args.cpu)
-    arac = AracMotoru(m / "yolox_nano_veh_416.onnx", m / "yolox_veh_tidl", cpu_only=args.cpu)
-    ong = PozOngorucu(m / "simlpe_2d.onnx", m / "simlpe_2d_tidl", m / "kalibrasyon.json", cpu_only=args.cpu)
+    poz = PozMotoru(m / "yolox_s_pose_640.onnx", m / "yolox_pose_tidl", cpu_only=args.cpu, tidl_core_number=1)
+    arac = AracMotoru(m / "yolox_nano_veh_416.onnx", m / "yolox_veh_tidl", cpu_only=args.cpu,
+                      tidl_core_number=2 if args.hizli else 1)
+    ong = PozOngorucu(m / "simlpe_2d.onnx", m / "simlpe_2d_tidl", m / "kalibrasyon.json", cpu_only=args.cpu,
+                      tidl_core_number=2 if args.hizli else 1)
     kamera = KameraHareketi() if args.titreme else None
+    model_havuz = None
+    if args.hizli and poz.aktif_saglayici == arac.aktif_saglayici == "TIDLExecutionProvider":
+        model_havuz = ThreadPoolExecutor(max_workers=2, thread_name_prefix="c7x")
     kareler = kareleri_yukle(args.kaynak)
     if not kareler:
         raise SystemExit("girdi karesi bulunamadi")
@@ -106,16 +122,29 @@ def main() -> None:
             return [ong.ongor(g) for g in gecmisler]
         return ong.ongor_toplu(gecmisler)
 
-    def tespit(k, i):
-        a0 = time.perf_counter(); poz.tespit_et(k)
-        a1 = time.perf_counter()
-        if i % max(1, args.arac_aralik) == 0:
-            arac.tespit_et(k)
-        a2 = time.perf_counter()
-        return a1 - a0, a2 - a1
+    def sureli_cikarim(model, kare):
+        t0 = time.perf_counter()
+        model.tespit_et(kare)
+        return time.perf_counter() - t0
 
-    for k in kareler[:10]:  # isinma
-        poz.tespit_et(k); arac.tespit_et(k); ongoru_calistir()
+    def tespit(k, i):
+        poz_aktif = i % args.poz_aralik == 0
+        arac_aktif = i % args.arac_aralik == 0
+        if model_havuz is not None and poz_aktif and arac_aktif:
+            f_poz = model_havuz.submit(sureli_cikarim, poz, k)
+            f_arac = model_havuz.submit(sureli_cikarim, arac, k)
+            return f_poz.result(), f_arac.result()
+        t0 = time.perf_counter()
+        if poz_aktif:
+            poz.tespit_et(k)
+        dp = time.perf_counter() - t0
+        t1 = time.perf_counter()
+        if arac_aktif:
+            arac.tespit_et(k)
+        return dp, time.perf_counter() - t1
+
+    for i, k in enumerate(kareler[:10]):  # isinma
+        tespit(k, i); ongoru_calistir()
 
     havuz = ThreadPoolExecutor(max_workers=1) if args.boru else None
     sure, s_poz, s_arac, s_ong, s_kam, sicak = [], [], [], [], [], []
@@ -147,10 +176,15 @@ def main() -> None:
     toplam_sn = time.perf_counter() - t_bas
     if havuz is not None:
         havuz.shutdown(wait=True)
+    if model_havuz is not None:
+        model_havuz.shutdown(wait=True)
 
     ms = lambda v, q=None: round(1000.0 * (float(np.mean(v)) if q is None else float(np.percentile(v, q))), 2)
     sonuc = {
-        "ayarlar": {"yaya": args.yaya, "arac_aralik": args.arac_aralik, "boru": bool(args.boru),
+        "ayarlar": {"hizli": bool(args.hizli), "maksimum_hiz": bool(args.maksimum_hiz),
+                    "iki_c7x": model_havuz is not None,
+                    "yaya": args.yaya, "poz_aralik": args.poz_aralik,
+                    "arac_aralik": args.arac_aralik, "boru": bool(args.boru),
                     "titreme": bool(args.titreme), "tekil_ongoru": bool(args.tekil_ongoru)},
         "kare": len(sure),
         "toplam_sn": round(toplam_sn, 1),
